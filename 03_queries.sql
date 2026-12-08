@@ -9,19 +9,22 @@ USE private_school_db;
 
 -- Тестові параметри сесії для перевірки запитів у MySQL Workbench
 -- (у застосунку передаються як параметризовані плейсхолдери :param або ?)
-SET @month_start   = '2026-11-01';
-SET @month_end     = '2026-11-30';
-SET @search_name   = '%';
-SET @role_filter   = 'Вчитель';
-SET @employee_id   = 1;
-SET @student_id    = 1;
-SET @enrollment_id = 6;
-SET @date_from     = '2026-11-01';
-SET @date_to       = '2026-11-30';
-SET @teacher_id    = 3;
-SET @class_id      = 2;
-SET @subject_id    = 1;
-SET @cleaner_id    = 10;
+SET @month_start    = '2026-11-01';
+SET @month_end      = '2026-11-30';
+SET @search_name    = '%';
+SET @role_filter    = 'Вчитель';
+SET @employee_id    = 1;
+SET @student_id     = 1;
+SET @enrollment_id  = 6;
+SET @date_from      = '2026-11-01';
+SET @date_to        = '2026-11-30';
+SET @student_search = '%';
+SET @receipt_search = '%';
+SET @teacher_id     = 3;
+SET @class_id       = 2;
+SET @subject_id     = 1;
+SET @lesson_date    = '2026-11-04';
+SET @cleaner_id     = 10;
 
 -- ============================================================
 -- Е1. ГОЛОВНА ПАНЕЛЬ ДИРЕКТОРА (ДАШБОРД)
@@ -169,37 +172,19 @@ ORDER BY ec.id ASC;
 
 -- Q4.2 Реєстрація нової господарської витрати школи
 INSERT INTO expenses (expense_date, category_id, description, amount, note)
-VALUES ('2026-11-05', 3, 'Маркери та губки для дошок', 650.00, 'Для навчальних кабінетів');
+VALUES (@expense_date, @category_id, @description, @amount, @note);
 
 -- ============================================================
 -- Е5. ФОРМА РЕДАГУВАННЯ ПРАЦІВНИКА
 -- ============================================================
 
--- Q5.1 Отримання поточних даних працівника для попереднього заповнення форми
-SELECT
-    e.id AS 'ID',
-    e.full_name AS 'ПІБ працівника',
-    e.education AS 'Освіта',
-    e.birth_date AS 'Дата народження',
-    e.phone AS 'Телефон',
-    e.role_id AS 'ID посади',
-    e.hire_date AS 'Дата прийняття',
-    e.salary_rate AS 'Ставка',
-    e.workload AS 'Навантаження',
-    e.medical_exam_until AS 'Мед. огляд дійсний до',
-    e.address AS 'Адреса',
-    e.employment_status AS 'Статус'
-FROM employees AS e
-WHERE e.id = @employee_id;
-
 -- Q5.2 Оновлення кадрових даних працівника після редагування
 UPDATE employees
-SET phone = '0671112233',
-    salary_rate = 0.50,
-    workload = 22.00,
-    medical_exam_until = '2027-08-15'
+SET phone = @phone,
+    salary_rate = @salary_rate,
+    workload = @workload,
+    medical_exam_until = @med_exam_until
 WHERE id = @employee_id;
-
 -- ============================================================
 -- Е6. СКАСУВАННЯ ЗАРАХУВАННЯ / ВИДАЛЕННЯ ЗАПИСУ (СЕКРЕТАР)
 -- ============================================================
@@ -226,14 +211,14 @@ WHERE en.id = @enrollment_id;
 -- Q6.2 «М'яке» скасування зарахування без видалення історії навчання
 UPDATE enrollments
 SET enrollment_status = 'Скасоване',
-    end_date = '2026-10-15'
+    end_date = @end_date
 WHERE id = @enrollment_id;
 
 -- Q6.3 Фізичне видалення помилково створеної витрати (приклад DELETE)
 DELETE FROM expenses
-WHERE description = 'Маркери та губки для дошок'
-  AND expense_date = '2026-11-05';
-
+WHERE description = @description
+  AND expense_date = @expense_date;
+  
 -- ============================================================
 -- Е7. ФІНАНСОВІ ЗВІТИ ЗА ПЕРІОД (БУХГАЛТЕР)
 -- ============================================================
@@ -275,8 +260,9 @@ SELECT
 FROM payroll AS pr
 JOIN employees AS e ON e.id = pr.employee_id
 JOIN employee_roles AS er ON er.id = e.role_id
-WHERE pr.payroll_month BETWEEN :date_from AND :date_to
-  AND pr.payment_status = 'Виплачено'GROUP BY e.id, e.full_name, er.role_name
+WHERE pr.payroll_month BETWEEN @date_from AND @date_to
+  AND pr.payment_status = 'Виплачено'
+GROUP BY e.id, e.full_name, er.role_name
 ORDER BY SUM(pr.amount) DESC, e.full_name ASC;
 
 -- Q7.4 Звіт «Несплачені нарахування» (CTE + LEFT JOIN)
@@ -320,31 +306,27 @@ SELECT
     s.full_name AS 'ПІБ учня',
     CONCAT(REPLACE(FORMAT(p.amount, 2), ',', ' '), ' грн') AS 'Сума',
     p.payment_method AS 'Спосіб оплати',
-    p.receipt_number AS 'Квитанція',
+    IFNULL(p.receipt_number, '—') AS 'Квитанція',
     IFNULL(p.note, '—') AS 'Примітка'
 FROM payments AS p
 JOIN tuition_charges AS tc ON tc.id = p.charge_id
 JOIN students AS s ON s.id = tc.student_id
-WHERE tc.billing_month = :month_start
-  AND s.full_name LIKE :student_search
-  AND p.receipt_number LIKE :receipt_search
+WHERE tc.billing_month = @month_start
+  AND s.full_name LIKE @student_search
+  AND IFNULL(p.receipt_number, '') LIKE @receipt_search
 ORDER BY p.payment_date ASC, p.id ASC;
--- Q8.2 Атомарна реєстрація платежу з блокуванням рядка нарахування (транзакція)
+
+-- Q8.2 Оформлення оплати за навчання в межах транзакції (Е8)
 START TRANSACTION;
 
-SELECT tc.amount INTO @charge_total
-FROM tuition_charges AS tc
-WHERE tc.id = 10 AND tc.charge_status = 'Активне'
+SELECT id
+FROM tuition_charges
+WHERE id = @charge_id
+  AND charge_status = 'Активне'
 FOR UPDATE;
 
-SELECT IFNULL(SUM(p.amount), 0) INTO @already_paid
-FROM payments AS p
-WHERE p.charge_id = 10;
-
-INSERT INTO payments (charge_id, amount, payment_date, payment_method, receipt_number, note)
-SELECT 10, 5000.00, '2026-11-05', 'Картка', '12265', 'Оплата за листопад 2026'
-WHERE @charge_total IS NOT NULL
-  AND (@already_paid + 5000.00) <= @charge_total;
+INSERT INTO payments (charge_id, payment_date, amount, payment_method, receipt_number, note)
+VALUES (@charge_id, @payment_date, @pay_amount, @payment_method, @receipt_number, @note);
 
 COMMIT;
 
@@ -366,10 +348,10 @@ JOIN lessons AS l ON l.id = g.lesson_id
 JOIN subjects AS sub ON sub.id = l.subject_id
 JOIN enrollments AS en
     ON en.student_id = s.id AND en.enrollment_status = 'Активне'
-WHERE l.teacher_id = :teacher_id
-  AND en.class_id = :class_id
-  AND l.subject_id = :subject_id
-  AND l.lesson_date = :lesson_date
+WHERE l.teacher_id = @teacher_id
+  AND en.class_id = @class_id
+  AND l.subject_id = @subject_id
+  AND l.lesson_date = @lesson_date
 ORDER BY s.full_name ASC;
 
 -- Q9.2 Пошук активних учнів, які ще не мають жодного оцінювання (LEFT JOIN ... IS NULL)
